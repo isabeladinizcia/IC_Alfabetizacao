@@ -1,0 +1,115 @@
+---
+title: "Alfabetização de crianças de 8 a 10 anos: Censo 2000 e 2010"
+subtitle: "Primeiras contas de diferenças em diferenças"
+author: "Isabela Diniz"
+date: today
+lang: pt-BR
+format:
+  pdf:
+    toc: false
+    number-sections: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: pacotes
+library(dplyr)
+library(ggplot2)
+library(knitr)
+
+# lê os resultados salvos pelo 01_censo.R (não baixa nada de novo)
+alf00 <- readRDS("dados/alf_2000.rds")
+alf10 <- readRDS("dados/alf_2010.rds")
+```
+
+# Dados
+
+Usei os microdados da amostra dos Censos Demográficos de 2000 e 2010 (IBGE),
+pelo pacote `censobr`. A taxa de alfabetização é a proporção de crianças de
+8 a 10 anos que sabem ler e escrever, ponderada pelo peso amostral.
+
+| | 2000 | 2010 |
+|---|---|---|
+| Sabe ler e escrever (1 = sim) | V0428 | V0627 |
+| Idade em anos | V4752 | V6036 |
+| Peso amostral | P001 | V0010 |
+
+Havia 5.507 municípios em 2000 e 5.565 em 2010. Os 58 criados no período
+ficam de fora, porque não existem nos dois anos.
+
+```{r}
+#| label: painel
+nordeste <- c("MA", "PI", "CE", "RN", "PB", "PE", "AL", "SE", "BA")
+
+painel <- inner_join(alf00, alf10,
+                     by = c("code_muni", "abbrev_state"),
+                     suffix = c("_2000", "_2010")) |>
+  mutate(
+    dif   = taxa_alf_2010 - taxa_alf_2000,
+    grupo = case_when(
+      abbrev_state == "CE"      ~ "Ceará",
+      abbrev_state %in% nordeste ~ "Resto do Nordeste",
+      TRUE                      ~ "Resto do Brasil"
+    )
+  )
+```
+
+# Médias por grupo
+
+```{r}
+#| label: tab-medias
+#| tbl-cap: "Taxa média de alfabetização (8 a 10 anos), em %"
+tabela <- painel |>
+  group_by(grupo) |>
+  summarise(
+    Municípios = n(),
+    `2000`     = mean(taxa_alf_2000) * 100,
+    `2010`     = mean(taxa_alf_2010) * 100,
+    Melhora    = mean(dif) * 100
+  )
+
+kable(tabela, digits = 1, col.names = c("Grupo", "Municípios", "2000", "2010", "Melhora (p.p.)"))
+```
+
+```{r}
+#| label: fig-tendencias
+#| fig-cap: "Taxa média de alfabetização por grupo"
+medias <- bind_rows(
+  painel |> group_by(grupo) |> summarise(taxa = mean(taxa_alf_2000) * 100) |> mutate(ano = 2000),
+  painel |> group_by(grupo) |> summarise(taxa = mean(taxa_alf_2010) * 100) |> mutate(ano = 2010)
+)
+
+ggplot(medias, aes(x = ano, y = taxa, colour = grupo)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 3) +
+  geom_vline(xintercept = 2007, linetype = "dashed") +
+  scale_x_continuous(breaks = c(2000, 2007, 2010)) +
+  labs(x = NULL, y = "% de crianças alfabetizadas", colour = NULL) +
+  theme_minimal()
+```
+
+# Diferenças em diferenças
+
+```{r}
+#| label: did
+melhora <- setNames(tabela$Melhora, tabela$grupo)
+
+did_brasil   <- melhora["Ceará"] - mean(painel$dif[painel$grupo != "Ceará"]) * 100
+did_nordeste <- melhora["Ceará"] - melhora["Resto do Nordeste"]
+```
+
+- Ceará contra todo o resto do Brasil: DiD de **`r round(did_brasil, 1)` pontos percentuais**.
+- Ceará contra o resto do Nordeste: DiD de **`r round(did_nordeste, 1)` pontos percentuais**.
+
+# O que aprendi
+
+- O DiD caiu pela metade quando troquei o controle pelo Nordeste: o resultado
+  depende muito de quem é o grupo de controle.
+- Muitos municípios do Sul e do Sudeste já estavam perto de 100% em 2000 e não
+  tinham como melhorar tanto (efeito teto). Por isso eles são um controle ruim.
+- Ainda não é o efeito causal: falta parear municípios parecidos em 2000 e
+  testar a robustez.
+
