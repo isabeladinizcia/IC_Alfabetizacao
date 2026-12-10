@@ -1,0 +1,372 @@
+---
+title: "Relatório 02: Pareamento e diferenças em diferenças"
+subtitle: "Alfabetização de crianças de 8 a 10 anos, Censos 2000 e 2010"
+author: "Isabela Diniz"
+date: today
+lang: pt-BR
+format:
+  pdf:
+    toc: true
+    number-sections: true
+    fig-width: 6.5
+    fig-height: 3.6
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Objetivo
+
+No Relatório 01, calculei a taxa de alfabetização das crianças de 8 a 10 anos
+em cada município, em 2000 e em 2010, e fiz uma primeira conta de diferenças em
+diferenças (DiD). O resultado mudou muito conforme o grupo de comparação:
+15 pontos percentuais contra o resto do Brasil e cerca de 7 contra o resto do
+Nordeste.
+
+Isso mostra que **a escolha do grupo de controle é decisiva**. Neste relatório,
+uso o **pareamento** para escolher, de forma sistemática, municípios de outros
+estados que em 2000 eram parecidos com os do Ceará. Depois, recalculo o DiD
+comparando o Ceará só com esses "gêmeos".
+
+A pergunta que o DiD responde é: *partindo do mesmo ponto, os municípios do
+Ceará melhoraram mais do que municípios parecidos de outros estados?*
+
+# Pacotes usados
+
+| Pacote | Para que serve | Funções usadas aqui |
+|---|---|---|
+| `dplyr` | Manipular tabelas: filtrar, criar colunas, agrupar, resumir, juntar | `filter`, `mutate`, `group_by`, `summarise`, `inner_join`, `count`, `bind_rows` |
+| `here` | Montar caminhos a partir da raiz do projeto | `here()` |
+| `MatchIt` | Fazer o pareamento e medir o balanço | `matchit()`, `match.data()`, `summary()` |
+| `ggplot2` | Fazer os gráficos | `ggplot()`, `geom_density()`, `geom_col()`, `geom_line()` |
+| `knitr` | Transformar tabelas do R em tabelas bonitas no PDF | `kable()` |
+
+```{r}
+#| label: pacotes
+library(dplyr)
+library(here)
+library(MatchIt)
+library(ggplot2)
+library(knitr)
+```
+
+# Dados: o painel 2000-2010
+
+Leio as duas tabelas salvas pelo script 01. Cada uma tem uma linha por
+município, com a taxa de alfabetização (`taxa_alf`) e o número de crianças na
+amostra (`n_amostra`).
+
+```{r}
+#| label: ler-dados
+alf00 <- readRDS(here("dados", "alf_2000.rds"))
+alf10 <- readRDS(here("dados", "alf_2010.rds"))
+```
+
+Agora junto as duas tabelas lado a lado, formando um **painel**: uma linha por
+município, com as informações dos dois anos.
+
+```{r}
+#| label: painel
+painel <- inner_join(alf00, alf10,
+                     by = c("code_muni", "abbrev_state"),  # a chave: o mesmo município
+                     suffix = c("_2000", "_2010")) |>      # para diferenciar os anos
+  ungroup() |>                                             # tira agrupamentos herdados
+  mutate(
+    ceara = abbrev_state == "CE",                # tratamento: TRUE se é do Ceará
+    dif   = taxa_alf_2010 - taxa_alf_2000        # quanto cada município melhorou
+  )
+
+nrow(painel)
+```
+
+- O `inner_join` mantém só os municípios presentes **nos dois** Censos. Os 58
+  criados entre 2001 e 2010 ficam de fora, porque não têm o valor de 2000.
+- O `ungroup()` é necessário porque o `summarise` do script 01 deixou a tabela
+  agrupada por município. Sem ele, contagens posteriores saem erradas.
+- `ceara` é a variável de **tratamento** (D). `dif` é a **primeira diferença**
+  (depois menos antes) de cada município.
+
+# Quem pode ser controle?
+
+Alguns estados já distribuíam parte do ICMS com base em critérios
+educacionais antes da Emenda Constitucional 108/2020: Minas Gerais (desde
+1995), Amapá (1996), Pernambuco (anos 2000) e Espírito Santo (2016). Se eles
+entrassem como controles, estaríamos comparando o Ceará com municípios que
+também receberam algum tipo de "tratamento". Por isso, saem da base.
+
+```{r}
+#| label: base
+contaminados <- c("MG", "AP", "PE", "ES")
+
+base <- painel |>
+  filter(!abbrev_state %in% contaminados)   # "!" = não; "%in%" = está na lista
+
+count(base, ceara)
+```
+
+Ficamos com 184 municípios tratados (todo o Ceará) e milhares de candidatos a
+controle.
+
+# O problema: em 2000, o Ceará era muito diferente
+
+Antes de parear, vale olhar como a taxa de alfabetização de 2000 se distribui
+no Ceará e nos demais municípios.
+
+```{r}
+#| label: fig-antes
+#| fig-cap: "Distribuição da taxa de alfabetização em 2000, antes do pareamento"
+base |>
+  mutate(grupo = if_else(ceara, "Ceará", "Outros municípios")) |>
+  ggplot(aes(x = taxa_alf_2000 * 100, fill = grupo)) +
+  geom_density(alpha = 0.5) +
+  labs(x = "% de crianças de 8 a 10 anos alfabetizadas (2000)",
+       y = "Densidade", fill = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+As curvas quase não se sobrepõem. A maior parte dos municípios de fora tinha
+taxas acima de 80%, muitos perto de 100%, enquanto os do Ceará estavam entre
+cerca de 55% e 77%.
+
+Isso é um problema para o DiD por dois motivos:
+
+1. **Efeito teto.** Um município com 97% de crianças alfabetizadas em 2000 não
+   tinha como subir 20 pontos até 2010. Ele vai "melhorar pouco" por limitação
+   da escala, e não por falta de política. Compará-lo ao Ceará infla o efeito.
+2. **Tendências diferentes.** O DiD supõe que, sem a política, o Ceará teria
+   evoluído como o grupo de controle (**tendências paralelas**). Isso é muito
+   mais plausível quando os grupos partem de situações parecidas.
+
+# O pareamento
+
+## A ideia
+
+Para cada município do Ceará, procuro um município de outro estado com a taxa
+de alfabetização de 2000 mais parecida possível. Esse "gêmeo" serve de
+estimativa do que teria acontecido com o município cearense sem o modelo
+cearense.
+
+## O código
+
+```{r}
+#| label: matchit
+par <- matchit(
+  ceara ~ taxa_alf_2000,   # tratamento ~ variáveis usadas para parear
+  data   = base,
+  method = "nearest",      # vizinho mais próximo
+  ratio  = 1               # um controle para cada tratado
+)
+```
+
+- **A fórmula** `ceara ~ taxa_alf_2000` diz quem é tratado e em quais
+  características os grupos devem ficar parecidos. Para usar mais variáveis, é
+  só somá-las: `ceara ~ taxa_alf_2000 + populacao + renda`.
+- **O escore de propensão.** Por trás, o `MatchIt` estima uma regressão
+  logística da probabilidade de cada município ser do Ceará, dadas as
+  variáveis da fórmula. Esse número é a coluna `distance`. Municípios com
+  escores parecidos viram pares. Com uma única variável, parear pelo escore
+  equivale a parear pela própria taxa.
+- **`method = "nearest"`** escolhe, para cada tratado, o controle de escore mais
+  próximo. **`ratio = 1`** escolhe um controle por tratado, sem reposição: cada
+  controle é usado uma vez só.
+
+## O pareamento funcionou? O balanço
+
+O pareamento é bem-sucedido quando os grupos ficam **balanceados**, isto é,
+parecidos nas variáveis usadas. A medida mais usada é a **diferença de médias
+padronizada** (*Std. Mean Diff.*): a diferença entre as médias de tratados e
+controles, dividida pelo desvio-padrão. Na prática, valores abaixo de 0,1 em
+módulo indicam bom balanço.
+
+```{r}
+#| label: tab-balanco
+#| tbl-cap: "Balanço da taxa de alfabetização de 2000, antes e depois do pareamento"
+s <- summary(par)
+
+balanco <- data.frame(
+  Amostra  = c("Antes do pareamento", "Depois do pareamento"),
+  Ceara    = c(s$sum.all["taxa_alf_2000", "Means Treated"],
+               s$sum.matched["taxa_alf_2000", "Means Treated"]) * 100,
+  Controle = c(s$sum.all["taxa_alf_2000", "Means Control"],
+               s$sum.matched["taxa_alf_2000", "Means Control"]) * 100,
+  SMD      = c(s$sum.all["taxa_alf_2000", "Std. Mean Diff."],
+               s$sum.matched["taxa_alf_2000", "Std. Mean Diff."])
+)
+
+kable(balanco, digits = c(0, 1, 1, 2),
+      col.names = c("", "Ceará (%)", "Controles (%)", "Dif. padronizada"))
+```
+
+Antes do pareamento, a diferença padronizada era enorme, bem acima de 1. Depois,
+ela fica praticamente em zero: o Ceará e seus gêmeos partem do mesmo ponto em
+2000. O gráfico abaixo mostra isso visualmente.
+
+```{r}
+#| label: fig-depois
+#| fig-cap: "Distribuição da taxa de 2000, antes e depois do pareamento"
+#| fig-height: 3.4
+pareados <- match.data(par)   # só os 184 tratados e seus 184 gêmeos
+
+bind_rows(
+  base     |> mutate(amostra = "Antes do pareamento"),
+  pareados |> mutate(amostra = "Depois do pareamento")
+) |>
+  mutate(grupo = if_else(ceara, "Ceará", "Controles")) |>
+  ggplot(aes(x = taxa_alf_2000 * 100, fill = grupo)) +
+  geom_density(alpha = 0.5) +
+  facet_wrap(~ amostra) +
+  labs(x = "% de crianças alfabetizadas (2000)", y = "Densidade", fill = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Depois do pareamento, as duas curvas praticamente se sobrepõem.
+
+## De onde vêm os gêmeos?
+
+```{r}
+#| label: fig-estados
+#| fig-cap: "Estado de origem dos municípios de controle pareados"
+pareados |>
+  filter(!ceara) |>
+  count(abbrev_state) |>
+  ggplot(aes(x = reorder(abbrev_state, n), y = n)) +
+  geom_col(fill = "grey40") +
+  coord_flip() +
+  labs(x = NULL, y = "Número de municípios") +
+  theme_minimal()
+```
+
+```{r}
+#| label: pct-ne
+nordeste <- c("MA", "PI", "CE", "RN", "PB", "PE", "AL", "SE", "BA")
+pct_ne <- mean(pareados$abbrev_state[!pareados$ceara] %in% nordeste) * 100
+```
+
+Cerca de **`r round(pct_ne)`%** dos gêmeos são do Nordeste, principalmente
+Bahia, Paraíba, Piauí, Maranhão e Rio Grande do Norte. O pareamento não sabia
+nada sobre regiões: ele "descobriu" sozinho que os municípios parecidos com os
+do Ceará em 2000 estão na mesma região. Isso dá confiança de que a comparação
+faz sentido.
+
+# O DiD com os municípios pareados
+
+## A conta
+
+```{r}
+#| label: did
+melhoras <- pareados |>
+  group_by(ceara) |>
+  summarise(melhora = mean(dif) * 100)
+
+melhora_ce  <- melhoras$melhora[melhoras$ceara]
+melhora_par <- melhoras$melhora[!melhoras$ceara]
+did_par     <- melhora_ce - melhora_par
+```
+
+- Melhora média do Ceará entre 2000 e 2010: **`r round(melhora_ce, 1)` pontos percentuais**.
+- Melhora média dos gêmeos: **`r round(melhora_par, 1)` pontos percentuais**.
+- **DiD = `r round(melhora_ce, 1)` - `r round(melhora_par, 1)` = `r round(did_par, 1)` pontos percentuais.**
+
+## O gráfico do DiD
+
+A linha tracejada é o **contrafactual**: onde o Ceará estaria em 2010 se tivesse
+melhorado exatamente como seus gêmeos. A distância vertical entre ela e o Ceará
+real em 2010 é o DiD.
+
+```{r}
+#| label: fig-did
+#| fig-cap: "Ceará e controles pareados, 2000 e 2010"
+med <- pareados |>
+  group_by(ceara) |>
+  summarise(`2000` = mean(taxa_alf_2000) * 100,
+            `2010` = mean(taxa_alf_2010) * 100)
+
+ce   <- med[med$ceara, ]
+ctrl <- med[!med$ceara, ]
+
+linhas <- data.frame(
+  grupo = rep(c("Ceará", "Controles pareados", "Ceará sem a política (contrafactual)"), each = 2),
+  ano   = rep(c(2000, 2010), 3),
+  taxa  = c(ce$`2000`,   ce$`2010`,
+            ctrl$`2000`, ctrl$`2010`,
+            ce$`2000`,   ce$`2000` + (ctrl$`2010` - ctrl$`2000`))
+)
+
+ggplot(linhas, aes(x = ano, y = taxa, colour = grupo, linetype = grupo)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2.5) +
+  geom_vline(xintercept = 2007, linetype = "dotted") +
+  annotate("text", x = 2007, y = min(linhas$taxa), label = "2007: ICMS e PAIC",
+           hjust = 1.05, size = 3) +
+  scale_linetype_manual(values = c("solid", "dashed", "solid")) +
+  scale_x_continuous(breaks = c(2000, 2007, 2010)) +
+  labs(x = NULL, y = "% de crianças alfabetizadas", colour = NULL, linetype = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom", legend.direction = "vertical")
+```
+
+## Comparando com os controles anteriores
+
+```{r}
+#| label: tab-comparacao
+#| tbl-cap: "Estimativas de DiD (pontos percentuais) com diferentes grupos de controle"
+did_brasil <- painel |>
+  group_by(ceara) |> summarise(m = mean(dif) * 100) |>
+  summarise(did = m[ceara] - m[!ceara]) |> pull(did)
+
+did_ne <- painel |>
+  filter(abbrev_state %in% nordeste) |>
+  group_by(ceara) |> summarise(m = mean(dif) * 100) |>
+  summarise(did = m[ceara] - m[!ceara]) |> pull(did)
+
+kable(data.frame(
+  Controle = c("Todos os outros municípios do Brasil",
+               "Outros municípios do Nordeste",
+               "Gêmeos pareados pela taxa de 2000"),
+  DiD = c(did_brasil, did_ne, did_par)
+), digits = 1)
+```
+
+Quando o controle é todo o Brasil, o DiD é cerca do dobro, por causa do efeito
+teto. Quando o controle parte do mesmo ponto que o Ceará, seja pelo recorte
+regional, seja pelo pareamento, a estimativa fica estável em torno de 7 pontos
+percentuais. Essa estabilidade é um bom sinal.
+
+# Interpretação
+
+Entre 2000 e 2010, a proporção de crianças de 8 a 10 anos alfabetizadas nos
+municípios do Ceará cresceu cerca de `r round(did_par)` pontos percentuais a mais
+do que em municípios de outros estados que tinham a mesma taxa em 2000.
+
+Esse número é uma **estimativa descritiva promissora**, mas ainda não deve ser
+lida como efeito causal, pelas razões abaixo.
+
+# Limitações
+
+1. **Regressão à média.** Pareei pelo próprio desfecho no período antes. Um
+   município com taxa baixa em 2000 por acaso tende a "voltar ao normal" em
+   2010 mesmo sem política. Se os gêmeos foram escolhidos justamente por terem
+   taxas baixas, parte da melhora deles pode ser esse movimento, e o viés pode
+   ir para qualquer lado (Daw e Hatfield, 2018). A solução é parear também por
+   características estruturais (população, renda, urbanização).
+2. **Só dois períodos.** Com 2000 e 2010, não dá para verificar se Ceará e
+   controles já tinham tendências diferentes antes de 2007. O Censo Escolar,
+   anual, pode ajudar nisso.
+3. **ICMS ou PAIC?** As duas políticas começaram em 2007, então o que se mede
+   é o efeito do **pacote** do modelo cearense.
+4. **Inferência.** Ainda não calculei erros-padrão. Com um único estado
+   tratado, os erros-padrão usuais não são confiáveis, e são necessários
+   métodos específicos, como testes de permutação.
+5. **Medida declarada.** "Sabe ler e escrever" é respondido pelo morador, não é
+   um teste de leitura.
+
+# Próximos passos
+
+- Acrescentar ao pareamento covariáveis estruturais de 2000, tiradas do próprio
+  Censo: população, renda domiciliar per capita e proporção urbana.
+- Verificar o balanço de todas as covariáveis.
+- Estimar o DiD por regressão, para obter erros-padrão, e discutir a inferência
+  com um único estado tratado.

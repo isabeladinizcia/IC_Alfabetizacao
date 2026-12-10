@@ -1,44 +1,280 @@
 ---
-title: "Alfabetização de crianças de 8 a 10 anos: Censo 2000 e 2010"
-subtitle: "Primeiras contas de diferenças em diferenças"
+title: "Relatório 01: Alfabetização infantil nos Censos 2000 e 2010"
+subtitle: "Construção do indicador e primeira conta de diferenças em diferenças"
 author: "Isabela Diniz"
 date: today
 lang: pt-BR
 format:
   pdf:
-    toc: false
+    toc: true
     number-sections: true
+    fig-width: 6.5
+    fig-height: 3.6
 execute:
   echo: true
   warning: false
   message: false
 ---
 
+# Objetivo
+
+A pesquisa quer saber se o **modelo cearense** (ICMS Educacional, Lei estadual
+14.023/2007, e o PAIC, também de 2007) melhorou a alfabetização das crianças
+nos municípios do Ceará. O método é **diferenças em diferenças (DiD)**:
+comparar quanto o Ceará melhorou com quanto melhoraram municípios que não
+receberam a política.
+
+Para isso, preciso de uma medida de alfabetização infantil **por município**,
+**antes** e **depois** de 2007. Este relatório:
+
+1. explica por que escolhi o Censo Demográfico;
+2. mostra como construí a taxa de alfabetização de crianças de 8 a 10 anos em
+   2000 e 2010;
+3. descreve os resultados;
+4. faz uma primeira conta de DiD.
+
+# Por que o Censo Demográfico?
+
+A medida ideal seria uma prova de alfabetização do 2º ano aplicada em todo o
+Brasil antes de 2007. Ela não existe: o SAEB do 2º ano só começou em 2019, e a
+Provinha Brasil (2008-2016) era corrigida pelas próprias escolas, sem base
+nacional.
+
+O Censo Demográfico pergunta a todos os moradores com 5 anos ou mais se **sabem
+ler e escrever** um bilhete simples. Ele tem três vantagens para esta
+pesquisa:
+
+- cobre **todos os municípios** do Brasil;
+- tem um ano **antes** da política (2000) e um **depois** (2010);
+- permite olhar só a faixa etária que interessa.
+
+Escolhi crianças de **8 a 10 anos**. Em 2010, elas estavam no início do ensino
+fundamental durante os primeiros anos da política, e nessa idade a criança já
+deveria estar alfabetizada.
+
+# Pacotes usados
+
+| Pacote | Para que serve | Funções usadas aqui |
+|---|---|---|
+| `censobr` | Criado pelo IPEA. Baixa os microdados dos Censos do IBGE já organizados e guarda no computador | `read_population()`, `data_dictionary()` |
+| `arrow` | Lê arquivos enormes sem carregar tudo na memória. O `censobr` usa ele por baixo | `collect()` |
+| `dplyr` | Manipular tabelas: filtrar, criar colunas, agrupar, resumir, juntar | `filter`, `mutate`, `group_by`, `summarise`, `inner_join` |
+| `here` | Montar caminhos a partir da raiz do projeto | `here()` |
+| `ggplot2` | Fazer gráficos | `ggplot()`, `geom_density()`, `geom_line()` |
+| `knitr` | Transformar tabelas do R em tabelas bonitas no PDF | `kable()` |
+
 ```{r}
 #| label: pacotes
 library(dplyr)
+library(here)
 library(ggplot2)
 library(knitr)
-
-# lê os resultados salvos pelo 01_censo.R (não baixa nada de novo)
-alf00 <- readRDS("dados/alf_2000.rds")
-alf10 <- readRDS("dados/alf_2010.rds")
 ```
 
-# Dados
+# Os microdados do Censo
 
-Usei os microdados da amostra dos Censos Demográficos de 2000 e 2010 (IBGE),
-pelo pacote `censobr`. A taxa de alfabetização é a proporção de crianças de
-8 a 10 anos que sabem ler e escrever, ponderada pelo peso amostral.
+## O que é a amostra e para que serve o peso
 
-| | 2000 | 2010 |
-|---|---|---|
-| Sabe ler e escrever (1 = sim) | V0428 | V0627 |
-| Idade em anos | V4752 | V6036 |
-| Peso amostral | P001 | V0010 |
+O Censo tem dois questionários. O **básico** vai para todos os domicílios. O
+**da amostra**, mais completo, vai só para uma parte sorteada deles (cerca de
+11% em 2010). A pergunta sobre saber ler e escrever está no questionário da
+amostra.
 
-Havia 5.507 municípios em 2000 e 5.565 em 2010. Os 58 criados no período
-ficam de fora, porque não existem nos dois anos.
+Por isso, cada pessoa da amostra tem um **peso amostral**: o número de pessoas
+da população que ela representa. Uma criança com peso 8,2 representa cerca de
+8 crianças parecidas do mesmo município. Para estimar uma proporção, **somo os
+pesos**, e não conto linhas:
+
+$$
+\text{taxa} = \frac{\text{soma dos pesos das crianças que sabem ler}}{\text{soma dos pesos de todas as crianças}}
+$$
+
+## As variáveis
+
+Os nomes das variáveis **mudam de um Censo para outro**. Encontrei cada uma no
+dicionário oficial do IBGE (`data_dictionary(year, dataset = "microdata")`, aba
+de pessoas).
+
+| Informação | 2000 | 2010 | Valores |
+|---|---|---|---|
+| Sabe ler e escrever | V0428 | V0627 | 1 = sim, 2 = não |
+| Idade em anos | V4752 | V6036 | número |
+| Peso amostral | P001 | V0010 | número com decimais |
+| Município | code_muni | code_muni | código IBGE de 7 dígitos |
+| Estado | abbrev_state | abbrev_state | sigla |
+
+# Construção do indicador
+
+O código abaixo está no script `scripts/01_censo.R`. Ele **não roda** durante
+a geração deste relatório, porque baixar e processar os microdados leva vários
+minutos. O relatório só lê os resultados que o script salvou.
+
+## Ler os microdados
+
+```{r}
+#| label: ler-2010
+#| eval: false
+library(censobr)
+
+pop10 <- read_population(
+  year = 2010,
+  columns = c("code_muni", "abbrev_state", "V0010", "V6036", "V0627")
+)
+```
+
+- `read_population()` abre os microdados de **pessoas**: uma linha por pessoa
+  da amostra, cerca de 20 milhões em 2010.
+- `columns = c(...)` pega só as 5 colunas necessárias, entre centenas. Isso
+  deixa tudo muito mais leve.
+- Na primeira vez, o pacote **baixa** o arquivo e o guarda no computador. Nas
+  seguintes, lê direto do disco.
+- O `pop10` ainda não está na memória: é uma **conexão** com o arquivo. Os dados
+  só são lidos de fato no `collect()`.
+
+## Calcular a taxa por município
+
+```{r}
+#| label: calcular-2010
+#| eval: false
+alf10 <- pop10 |>
+  filter(V6036 >= 8, V6036 <= 10) |>                    # 1. crianças de 8 a 10 anos
+  mutate(peso_alf = if_else(V0627 == 1, V0010, 0)) |>   # 2. peso só de quem sabe ler
+  group_by(code_muni, abbrev_state) |>                  # 3. uma "pilha" por município
+  summarise(
+    taxa_alf  = sum(peso_alf) / sum(V0010),             # 4. proporção ponderada
+    n_amostra = n()                                     # 5. crianças na amostra
+  ) |>
+  collect()                                             # 6. executa e traz para o R
+```
+
+Passo a passo:
+
+1. **`filter`** mantém só as linhas que satisfazem a condição. A vírgula
+   funciona como "e": idade maior ou igual a 8 **e** menor ou igual a 10.
+2. **`mutate`** cria uma coluna nova. O `if_else(condição, se sim, se não)`
+   copia o peso da criança se ela sabe ler (`V0627 == 1`) e coloca 0 se não
+   sabe. Assim, `sum(peso_alf)` soma só os pesos das alfabetizadas. Note que
+   `==` **compara** e `=` **atribui**.
+3. **`group_by`** separa a tabela em grupos, um por município. O que vem depois
+   é calculado dentro de cada grupo.
+4. **`summarise`** reduz cada grupo a uma linha, com a taxa de alfabetização
+   ponderada.
+5. **`n()`** conta quantas crianças da amostra havia no município. Isso importa
+   porque, com poucas crianças, a taxa fica imprecisa.
+6. **`collect()`** manda o `arrow` executar tudo e trazer o resultado: uma tabela
+   com uma linha por município.
+
+## Salvar
+
+```{r}
+#| label: salvar
+#| eval: false
+saveRDS(alf10, here("dados", "alf_2010.rds"))
+```
+
+O formato `.rds` é o formato próprio do R e guarda a tabela exatamente como
+ela está. A pasta `dados/` não vai para o GitHub (está no `.gitignore`),
+porque os dados são grandes e podem ser recriados pelo script.
+
+O bloco de **2000 é idêntico**, trocando o ano e os nomes das variáveis
+(`V0428`, `V4752`, `P001`) e salvando em `dados/alf_2000.rds`.
+
+# Resultados
+
+```{r}
+#| label: ler-resultados
+alf00 <- readRDS(here("dados", "alf_2000.rds")) |> ungroup()
+alf10 <- readRDS(here("dados", "alf_2010.rds")) |> ungroup()
+```
+
+O `ungroup()` desfaz um agrupamento que o `summarise` deixa na tabela: ele
+remove só o último nível do `group_by` (o estado), e o município continua
+agrupado. Sem isso, contagens e médias posteriores podem sair por município.
+
+## Quantos municípios
+
+```{r}
+#| label: n-municipios
+c(municipios_2000 = nrow(alf00), municipios_2010 = nrow(alf10))
+```
+
+Há `r nrow(alf10) - nrow(alf00)` municípios a mais em 2010. Eles foram criados
+entre 2001 e 2010, quando parte de um município se emancipou. Como não existem
+em 2000, ficam fora da comparação antes e depois.
+
+## Tamanho da amostra por município
+
+```{r}
+#| label: amostra
+pequenos <- sum(alf10$n_amostra < 30)
+summary(alf10$n_amostra)
+```
+
+Em 2010, `r pequenos` municípios têm menos de 30 crianças de 8 a 10 anos na
+amostra. Nesses casos, uma ou duas crianças a mais ou a menos mudam a taxa em
+vários pontos. A taxa desses municípios é **ruidosa**, e convém checar depois se
+eles alteram os resultados.
+
+## A alfabetização por região
+
+O primeiro dígito do código do IBGE indica a região: 1 = Norte, 2 = Nordeste,
+3 = Sudeste, 4 = Sul e 5 = Centro-Oeste.
+
+```{r}
+#| label: tab-regioes
+#| tbl-cap: "Taxa média de alfabetização de crianças de 8 a 10 anos por região (%)"
+regioes <- c("1" = "Norte", "2" = "Nordeste", "3" = "Sudeste",
+             "4" = "Sul", "5" = "Centro-Oeste")
+
+por_regiao <- function(dados, ano) {
+  dados |>
+    mutate(regiao = regioes[substr(code_muni, 1, 1)]) |>
+    group_by(regiao) |>
+    summarise(taxa = mean(taxa_alf) * 100) |>
+    mutate(ano = ano)
+}
+
+tab_reg <- bind_rows(por_regiao(alf00, 2000), por_regiao(alf10, 2010))
+
+tab_reg_largo <- data.frame(
+  Regiao = regioes,
+  `2000` = sapply(regioes, \(r) tab_reg$taxa[tab_reg$regiao == r & tab_reg$ano == 2000]),
+  `2010` = sapply(regioes, \(r) tab_reg$taxa[tab_reg$regiao == r & tab_reg$ano == 2010]),
+  check.names = FALSE
+)
+
+kable(tab_reg_largo, digits = 1, row.names = FALSE, col.names = c("Região", "2000", "2010"))
+```
+
+- `substr(code_muni, 1, 1)` pega o primeiro caractere do código, e
+  `regioes[...]` traduz o número para o nome da região.
+- Criei uma **função** (`por_regiao`) porque faço a mesma conta para os dois
+  anos. Assim o código não se repete.
+
+O Nordeste tinha a menor taxa em 2000 e foi a região que mais cresceu até 2010.
+
+## O Ceará em 2000 e 2010
+
+```{r}
+#| label: fig-distribuicao
+#| fig-cap: "Distribuição da taxa de alfabetização dos municípios: Ceará e resto do Brasil"
+bind_rows(alf00 |> mutate(ano = "2000"), alf10 |> mutate(ano = "2010")) |>
+  mutate(grupo = if_else(abbrev_state == "CE", "Ceará", "Resto do Brasil")) |>
+  ggplot(aes(x = taxa_alf * 100, fill = grupo)) +
+  geom_density(alpha = 0.5) +
+  facet_wrap(~ ano) +
+  labs(x = "% de crianças de 8 a 10 anos alfabetizadas", y = "Densidade", fill = NULL) +
+  theme_minimal() +
+  theme(legend.position = "bottom")
+```
+
+Em 2000, os municípios do Ceará estavam bem à esquerda do resto do Brasil.
+Em 2010, a curva do Ceará se deslocou muito para a direita e se aproximou da
+do resto do país.
+
+# Primeira conta de diferenças em diferenças
+
+## Montar o painel
 
 ```{r}
 #| label: painel
@@ -50,14 +286,21 @@ painel <- inner_join(alf00, alf10,
   mutate(
     dif   = taxa_alf_2010 - taxa_alf_2000,
     grupo = case_when(
-      abbrev_state == "CE"      ~ "Ceará",
+      abbrev_state == "CE"       ~ "Ceará",
       abbrev_state %in% nordeste ~ "Resto do Nordeste",
-      TRUE                      ~ "Resto do Brasil"
+      TRUE                       ~ "Resto do Brasil"
     )
   )
 ```
 
-# Médias por grupo
+- **`inner_join`** junta as duas tabelas lado a lado, usando o município como
+  chave, e mantém só os municípios presentes nos dois anos. O `suffix`
+  diferencia as colunas com o mesmo nome (`taxa_alf_2000`, `taxa_alf_2010`).
+- **`dif`** é a melhora de cada município: a **primeira diferença** do DiD.
+- **`case_when`** classifica cada município em um de três grupos. As condições
+  são testadas em ordem, e o `TRUE` no final pega todos os que sobraram.
+
+## Médias por grupo
 
 ```{r}
 #| label: tab-medias
@@ -65,21 +308,22 @@ painel <- inner_join(alf00, alf10,
 tabela <- painel |>
   group_by(grupo) |>
   summarise(
-    Municípios = n(),
-    `2000`     = mean(taxa_alf_2000) * 100,
-    `2010`     = mean(taxa_alf_2010) * 100,
-    Melhora    = mean(dif) * 100
+    municipios = n(),
+    t2000      = mean(taxa_alf_2000) * 100,
+    t2010      = mean(taxa_alf_2010) * 100,
+    melhora    = mean(dif) * 100
   )
 
-kable(tabela, digits = 1, col.names = c("Grupo", "Municípios", "2000", "2010", "Melhora (p.p.)"))
+kable(tabela, digits = 1,
+      col.names = c("Grupo", "Municípios", "2000", "2010", "Melhora (p.p.)"))
 ```
 
 ```{r}
 #| label: fig-tendencias
-#| fig-cap: "Taxa média de alfabetização por grupo"
+#| fig-cap: "Taxa média de alfabetização por grupo, 2000 e 2010"
 medias <- bind_rows(
-  painel |> group_by(grupo) |> summarise(taxa = mean(taxa_alf_2000) * 100) |> mutate(ano = 2000),
-  painel |> group_by(grupo) |> summarise(taxa = mean(taxa_alf_2010) * 100) |> mutate(ano = 2010)
+  tabela |> transmute(grupo, ano = 2000, taxa = t2000),
+  tabela |> transmute(grupo, ano = 2010, taxa = t2010)
 )
 
 ggplot(medias, aes(x = ano, y = taxa, colour = grupo)) +
@@ -88,28 +332,61 @@ ggplot(medias, aes(x = ano, y = taxa, colour = grupo)) +
   geom_vline(xintercept = 2007, linetype = "dashed") +
   scale_x_continuous(breaks = c(2000, 2007, 2010)) +
   labs(x = NULL, y = "% de crianças alfabetizadas", colour = NULL) +
-  theme_minimal()
+  theme_minimal() +
+  theme(legend.position = "bottom")
 ```
 
-# Diferenças em diferenças
+## A conta
+
+O DiD é a **diferença das diferenças**: quanto o Ceará melhorou, menos quanto o
+grupo de controle melhorou.
 
 ```{r}
 #| label: did
-melhora <- setNames(tabela$Melhora, tabela$grupo)
+m <- setNames(tabela$melhora, tabela$grupo)
 
-did_brasil   <- melhora["Ceará"] - mean(painel$dif[painel$grupo != "Ceará"]) * 100
-did_nordeste <- melhora["Ceará"] - melhora["Resto do Nordeste"]
+did_brasil   <- m["Ceará"] - mean(painel$dif[painel$grupo != "Ceará"]) * 100
+did_nordeste <- m["Ceará"] - m["Resto do Nordeste"]
 ```
 
-- Ceará contra todo o resto do Brasil: DiD de **`r round(did_brasil, 1)` pontos percentuais**.
-- Ceará contra o resto do Nordeste: DiD de **`r round(did_nordeste, 1)` pontos percentuais**.
+| Grupo de controle | Melhora do Ceará | Melhora do controle | DiD |
+|---|---|---|---|
+| Todos os outros municípios | `r round(m["Ceará"], 1)` | `r round(m["Ceará"] - did_brasil, 1)` | **`r round(did_brasil, 1)`** |
+| Resto do Nordeste | `r round(m["Ceará"], 1)` | `r round(m["Resto do Nordeste"], 1)` | **`r round(did_nordeste, 1)`** |
+
+: Estimativas de DiD em pontos percentuais
+
+## Por que os dois números são tão diferentes?
+
+Contra o resto do Brasil, o DiD é cerca do dobro do obtido contra o Nordeste. O
+motivo é o **efeito teto**: em 2000, muitos municípios do Sul e do Sudeste já
+tinham perto de 100% das crianças alfabetizadas e não tinham como melhorar
+muito. Eles "melhoram pouco" por limitação da escala, e não por falta de
+política. Isso faz o Ceará parecer melhor do que realmente foi.
+
+O resto do Nordeste partia de taxas parecidas com as do Ceará, então é um
+grupo de comparação mais justo. Mesmo assim, o Ceará melhorou cerca de
+`r round(did_nordeste)` pontos a mais.
 
 # O que aprendi
 
-- O DiD caiu pela metade quando troquei o controle pelo Nordeste: o resultado
-  depende muito de quem é o grupo de controle.
-- Muitos municípios do Sul e do Sudeste já estavam perto de 100% em 2000 e não
-  tinham como melhorar tanto (efeito teto). Por isso eles são um controle ruim.
-- Ainda não é o efeito causal: falta parear municípios parecidos em 2000 e
-  testar a robustez.
+1. Não existe medida nacional de alfabetização do 2º ano antes de 2007. O Censo
+   Demográfico é a alternativa mais próxima, com um período antes (2000) e um
+   depois (2010).
+2. Os nomes das variáveis mudam entre os Censos, então é sempre preciso
+   consultar o dicionário.
+3. Com dados amostrais, as proporções são calculadas **somando pesos**.
+4. O Ceará melhorou muito entre 2000 e 2010, mas o país todo também melhorou.
+   O que interessa é a melhora **a mais**.
+5. **O resultado depende muito do grupo de controle.** É por isso que o próximo
+   passo é o pareamento (Relatório 02).
 
+# Limitações
+
+- **Só dois períodos:** não dá para testar se as tendências já eram diferentes
+  antes de 2007.
+- **ICMS e PAIC começaram juntos:** o que se mede é o efeito do pacote.
+- **Medida declarada:** "sabe ler e escrever" é respondido pelo morador, não é
+  uma prova.
+- **Sem erros-padrão ainda:** a inferência com um único estado tratado exige
+  métodos específicos.
